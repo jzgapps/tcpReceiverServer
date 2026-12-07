@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::image::Image;
 use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use serde::{Deserialize, Serialize};
@@ -168,6 +169,12 @@ fn restart_server_cmd(app: AppHandle, state: tauri::State<'_, AppState>) {
     do_restart(app, &state);
 }
 
+fn tray_icon() -> Image<'static> {
+    Image::from_app_icon_resource(32).unwrap_or_else(|_| {
+        Image::new_owned(vec![0, 0, 0, 0], 1, 1)
+    })
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState {
@@ -235,7 +242,10 @@ fn main() {
                 .item(&tray_quit_item)
                 .build()?;
 
+            let tray_icon = tray_icon();
+
             TrayIconBuilder::new()
+                .icon(tray_icon)
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
