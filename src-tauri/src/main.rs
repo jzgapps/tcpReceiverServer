@@ -1,8 +1,8 @@
 // En release no se abre ventana de consola (la app es de bandeja/ventana).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::net::{TcpListener, UdpSocket, SocketAddr};
-use std::io::Read;
+use std::net::{TcpListener, TcpStream, UdpSocket, SocketAddr};
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -130,6 +130,180 @@ fn ensure_firewall_rule() {
     ]);
 }
 
+// ---------------- WebSocket (soporte opcional, sin dependencias) ----------------
+
+/// SHA-1 (RFC 3174) — suficiente para el accept key del handshake WebSocket.
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        for (i, wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let t = a.rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = t;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    for i in 0..5 {
+        out[i * 4..i * 4 + 4].copy_from_slice(&h[i].to_be_bytes());
+    }
+    out
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for g in data.chunks(3) {
+        let b = [g[0], *g.get(1).unwrap_or(&0), *g.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if g.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if g.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Sec-WebSocket-Accept (RFC 6455 §4.2.2).
+fn ws_accept_key(key: &str) -> String {
+    let guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    base64_encode(&sha1(format!("{key}{guid}").as_bytes()))
+}
+
+fn header_value(head: &str, name: &str) -> Option<String> {
+    head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            Some(v.trim().to_string())
+        } else {
+            None
+        }
+    })
+}
+
+/// Atiende una conexión WebSocket: responde 101, decodifica frames y pega
+/// cada mensaje de texto/binario recibido.
+fn ws_session(stream: &mut TcpStream, key: &str, mut rd: Vec<u8>, app: AppHandle) {
+    let resp = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        ws_accept_key(key)
+    );
+    if stream.write_all(resp.as_bytes()).is_err() {
+        return;
+    }
+    let _ = stream.flush();
+
+    let mut chunk = [0u8; 4096];
+    let mut msg: Vec<u8> = Vec::new();
+
+    loop {
+        // Procesa todos los frames completos ya acumulados.
+        loop {
+            if rd.len() < 2 {
+                break;
+            }
+            let fin = rd[0] & 0x80 != 0;
+            let opcode = rd[0] & 0x0F;
+            let masked = rd[1] & 0x80 != 0;
+            let mut len = (rd[1] & 0x7F) as usize;
+            let mut off = 2;
+            if len == 126 {
+                if rd.len() < 4 {
+                    break;
+                }
+                len = u16::from_be_bytes([rd[2], rd[3]]) as usize;
+                off = 4;
+            } else if len == 127 {
+                if rd.len() < 10 {
+                    break;
+                }
+                len = u64::from_be_bytes(rd[2..10].try_into().unwrap()) as usize;
+                off = 10;
+            }
+            let mask_off = if masked { 4 } else { 0 };
+            if rd.len() < off + mask_off + len {
+                break;
+            }
+            let mut payload = rd[off + mask_off..off + mask_off + len].to_vec();
+            if masked {
+                let m = &rd[off..off + 4];
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= m[i % 4];
+                }
+            }
+            rd.drain(..off + mask_off + len);
+
+            match opcode {
+                // Texto, binario o continuación: acumula y pega al FIN.
+                0x0 | 0x1 | 0x2 => {
+                    msg.extend_from_slice(&payload);
+                    if fin {
+                        let text = String::from_utf8_lossy(&msg).into_owned();
+                        msg.clear();
+                        if !text.is_empty() {
+                            set_clipboard_and_paste(&text);
+                            let _ = app.emit("tcp:received", serde_json::json!({ "text": text }));
+                        }
+                    }
+                }
+                // Close: responde y termina.
+                0x8 => {
+                    let _ = stream.write_all(&[0x88, 0x00]);
+                    let _ = stream.flush();
+                    return;
+                }
+                // Ping: responde Pong con el mismo payload.
+                0x9 => {
+                    let mut pong = vec![0x8A, payload.len() as u8];
+                    pong.extend_from_slice(&payload);
+                    let _ = stream.write_all(&pong);
+                    let _ = stream.flush();
+                }
+                _ => {} // Pong y reservados: se ignoran.
+            }
+        }
+
+        match stream.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => rd.extend_from_slice(&chunk[..n]),
+            Err(_) => return,
+        }
+    }
+}
+
 fn set_clipboard_and_paste(text: &str) {
     let escaped = text.replace("'", "''");
     let _ = Command::new("powershell")
@@ -161,17 +335,52 @@ fn tcp_listener(app: AppHandle, config: Arc<Mutex<Config>>, running: Arc<AtomicB
             while running.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // En Windows el socket aceptado hereda el nonblocking del
+                        // listener: sin esto, el primer read falla con WouldBlock
+                        // antes de llegaran los datos de la red y se descarta todo.
+                        let _ = stream.set_nonblocking(false);
                         let app_clone = app.clone();
                         thread::spawn(move || {
-                            let mut buf = [0u8; 4096];
-                            let mut received = String::new();
+                            let mut chunk = [0u8; 4096];
+                            let mut acc: Vec<u8> = Vec::new();
+
+                            // Lee la cabecera inicial para decidir: ¿WebSocket o TCP plano?
+                            let ws_key = loop {
+                                if !acc.is_empty() && !acc.starts_with(b"GET ") {
+                                    break None; // no es HTTP: es TCP plano
+                                }
+                                if let Some(pos) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    let head = String::from_utf8_lossy(&acc[..pos]).into_owned();
+                                    break header_value(&head, "sec-websocket-key");
+                                }
+                                if acc.len() > 16 * 1024 {
+                                    break None;
+                                }
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break None,
+                                    Ok(n) => acc.extend_from_slice(&chunk[..n]),
+                                    Err(_) => break None,
+                                }
+                            };
+
+                            if let Some(key) = ws_key {
+                                // Descarta las cabeceras; el resto ya son frames.
+                                if let Some(pos) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    acc.drain(..pos + 4);
+                                }
+                                ws_session(&mut stream, &key, acc, app_clone);
+                                return;
+                            }
+
+                            // TCP plano: sigue leyendo hasta '\n' o cierre de conexión.
+                            let mut received = String::from_utf8_lossy(&acc).into_owned();
                             loop {
-                                match stream.read(&mut buf) {
+                                if received.contains('\n') {
+                                    break;
+                                }
+                                match stream.read(&mut chunk) {
                                     Ok(0) => break,
-                                    Ok(n) => {
-                                        received.push_str(&String::from_utf8_lossy(&buf[..n]));
-                                        if received.contains('\n') { break; }
-                                    }
+                                    Ok(n) => received.push_str(&String::from_utf8_lossy(&chunk[..n])),
                                     Err(_) => break,
                                 }
                             }
@@ -358,4 +567,25 @@ fn main() {
         .invoke_handler(tauri::generate_handler![get_config, set_config, get_local_ip, restart_server, get_version, get_status])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Vector de ejemplo del RFC 6455 §1.3: valida SHA-1 + Base64 del handshake.
+    #[test]
+    fn ws_accept_key_rfc6455() {
+        assert_eq!(
+            ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[test]
+    fn header_value_case_insensitive() {
+        let head = "GET / HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ABC123==\r\n";
+        assert_eq!(header_value(head, "sec-websocket-key"), Some("ABC123==".into()));
+        assert_eq!(header_value(head, "missing"), None);
+    }
 }

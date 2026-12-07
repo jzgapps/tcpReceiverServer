@@ -49,6 +49,17 @@ App de escritorio (Tauri 2 + Rust) que sirve como servidor TCP para recibir dato
 **Hallazgo pendiente de confirmación:**
 - Llegó un **handshake WebSocket** (`GET / HTTP/1.1 … Upgrade: websocket`, Sec-WebSocket-Key) desde 192.168.1.6 y se pegó como texto → si el cliente del usuario habla WebSocket, conecta pero la app no responde `101 Switching Protocols` y no decodifica frames. Preguntado al usuario: ¿TCP plano o WebSocket?
 
+## v0.1.3 ronda 3 (2026-12-07): doble protocolo + bug nonblocking
+- Usuario respondió "no lo sé / probar los dos" → **soporte automático TCP plano + WebSocket** en `main.rs`, sin dependencias nuevas:
+  - `sha1()` (RFC 3174), `base64_encode()`, `ws_accept_key()` (GUID RFC 6455), `header_value()`.
+  - Detección al aceptar: si arranca con `GET ` y trae `Sec-WebSocket-Key` → `ws_session()`: responde `101 Switching Protocols`, decodifica frames (máscara, longitudes 7/16/64 bits, fragmentos FIN, ping→pong, close), y **pega cada mensaje de texto/binario al llegar**.
+  - Si no → TCP plano como antes (lee hasta `\n` o cierre).
+  - Tests: `ws_accept_key_rfc6455` (vector RFC 6455 §1.3) y `header_value_case_insensitive` — pasan.
+- **Bug raíz de "desde la LAN no llegaba nada"**: en Windows el socket **aceptado hereda el `nonblocking`** del listener → el primer `read()` devolvía `WouldBlock` antes de llegaran los datos de la red → se abortaba el hilo sin pegar (se veía `CloseWait` sin datos). En localhost los datos llegaban al instante, por eso ahí funcionaba (intermitente). Fix: `stream.set_nonblocking(false)` al aceptar.
+- **Pruebas finales (puerto actual 57892, config 0.0.0.0):** TCP plano LAN ✓ · TCP plano localhost ✓ · WebSocket `ws://192.168.1.12:57892/` handshake `Open` + mensaje pegado ✓.
+- El usuario cambió el puerto a 57892 (config.json) — probablemente con el botón Conectar, otra confirmación de que funciona.
+- Firewall verificado tras reinicios: 1 sola regla `tcpReceiverServer` (protocolo Any, puertos Any, programa = exe), 0 reglas viejas.
+
 ## GitHub
 - Repo: https://github.com/jzgapps/tcpReceiverServer (última release pública: v0.1.2)
 - Licencia: MIT (LICENSE en repo)
