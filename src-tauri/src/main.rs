@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 use std::process::Command;
+use std::os::windows::process::CommandExt;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri::image::Image;
 use tauri::menu::{MenuBuilder, MenuItem};
@@ -17,6 +18,9 @@ use serde::{Deserialize, Serialize};
 const DEFAULT_PORT: u16 = 57892;
 /// Nombre único de la regla de firewall (una sola, por programa).
 const RULE_NAME: &str = "tcpReceiverServer";
+/// CREATE_NO_WINDOW: los procesos hijo (PowerShell) corren sin ventana de
+/// consola visible; sin esto Windows abre una consola por cada ejecución.
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Config {
@@ -91,6 +95,7 @@ fn firewall_rule_ok() -> bool {
     );
     Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -110,6 +115,7 @@ fn ensure_firewall_rule() {
     );
     let direct = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -127,7 +133,7 @@ fn ensure_firewall_rule() {
             "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{}\"'",
             tmp.display()
         ),
-    ]);
+    ]).creation_flags(CREATE_NO_WINDOW).status();
 }
 
 // ---------------- WebSocket (soporte opcional, sin dependencias) ----------------
@@ -325,12 +331,14 @@ fn set_clipboard_and_paste(text: &str) {
             "-NoProfile", "-Command",
             &format!("Set-Clipboard -Value '{}'", escaped),
         ])
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
     let _ = Command::new("powershell")
         .args(&[
             "-NoProfile", "-Command",
             "$sh = New-Object -ComObject WScript.Shell; $sh.SendKeys('^v')",
         ])
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
 }
 

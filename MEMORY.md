@@ -70,6 +70,12 @@ App de escritorio (Tauri 2 + Rust) que sirve como servidor TCP para recibir dato
   - Timeouts: 15 s en la fase de detección de cabeceras; sin timeout en sesión WS; ~60 s sin datos cierra la conexión TCP.
 - Pruebas (puerto 57892): T1 UTF-8 sin newline ✓ · T2 con newline ✓ · T3 2º mensaje en misma conexión ✓ · WS UTF-8 ✓ · WS mensaje 249 chars (longitud extendida 126) ✓
 
+## v0.1.3 ronda 5 (2026-12-07): sin ventanas de PowerShell al pegar
+- Usuario: "al leer se abre una ventana de PowerShell cada vez, ¿se puede evitar?" → Sí: cada lectura lanzaba 2 `powershell.exe` (Set-Clipboard + SendKeys) y al ser app sin consola Windows les abría ventana.
+- Fix: `CREATE_NO_WINDOW` (0x08000000) via `CommandExt::creation_flags()` en TODOS los `Command::new("powershell")`: `firewall_rule_ok`, comando directo de `ensure_firewall_rule`, comando de elevación UAC, y los dos de `set_clipboard_and_paste`.
+- **Bug corregido de paso:** el comando de elevación UAC (`Start-Process -Verb RunAs`) no se ejecutaba nunca porque faltaba `.status()` (la expresión se creaba y se descartaba) → añadido `.status()` + `creation_flags`.
+- Verificación: pegado OK y **cero ventanas de consola visibles** durante la prueba (monitoreo de MainWindowHandle de powershell/conhost/pwsh durante 8 s).
+
 ## GitHub
 - Repo: https://github.com/jzgapps/tcpReceiverServer (última release pública: v0.1.2)
 - Licencia: MIT (LICENSE en repo)
