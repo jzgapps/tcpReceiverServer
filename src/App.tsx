@@ -3,116 +3,141 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 type Config = { ip: string; port: number };
+type Estado = 'detenido' | 'conectando' | 'escuchando' | 'error';
 
 export default function App() {
-  const [config, setConfig] = useState<Config>({ ip: '0.0.0.0', port: 57892 });
-  const [status, setStatus] = useState<string>('Detenido');
-  const [received, setReceived] = useState<string>('');
+  const [version, setVersion] = useState('');
+  const [localIp, setLocalIp] = useState('');
   const [ipInput, setIpInput] = useState('0.0.0.0');
   const [portInput, setPortInput] = useState('57892');
+  const [estado, setEstado] = useState<Estado>('detenido');
+  const [status, setStatus] = useState<string>('Detenido');
+  const [received, setReceived] = useState<string>('');
 
   useEffect(() => {
+    let disposed = false;
+    const un: Array<() => void> = [];
+
     (async () => {
-      const ip = await invoke<string>('get_local_ip');
-      setConfig((c) => ({ ...c, ip }));
-      setIpInput(ip);
+      setVersion(await invoke<string>('get_version').catch(() => ''));
 
-      const unListen = await listen<{ port: number; ip: string }>('tcp:listening', (e) => {
-        setStatus(`Escuchando en ${e.payload.ip}:${e.payload.port}`);
-        setConfig((c) => ({ ...c, port: e.payload.port, ip: e.payload.ip }));
-        setIpInput(e.payload.ip);
-        setPortInput(String(e.payload.port));
-      });
+      const c = await invoke<Config>('get_config').catch(() => ({ ip: '0.0.0.0', port: 57892 }));
+      const ip = await invoke<string>('get_local_ip').catch(() => '');
+      const bound = await invoke<string | null>('get_status').catch(() => null);
+      if (disposed) return;
+      setLocalIp(ip);
+      setIpInput(c.ip || '0.0.0.0');
+      setPortInput(String(c.port || 57892));
+      // El listener arranca antes de que React se suscriba a los eventos:
+      // recuperamos el estado real al montar.
+      if (bound) {
+        setEstado('escuchando');
+        setStatus(`Escuchando en ${bound}`);
+      }
 
-      const unRecv = await listen<{ text: string }>('tcp:received', (e) => {
-        setReceived(e.payload.text);
-      });
-
-      const unErr = await listen<{ message: string }>('tcp:error', (e) => {
-        setStatus('Error: ' + e.payload.message);
-      });
-
-      return () => {
-        unListen();
-        unRecv();
-        unErr();
-      };
+      un.push(
+        await listen<{ port: number; ip: string }>('tcp:listening', (e) => {
+          setEstado('escuchando');
+          setStatus(`Escuchando en ${e.payload.ip}:${e.payload.port}`);
+          setPortInput(String(e.payload.port));
+        })
+      );
+      un.push(
+        await listen<{ text: string }>('tcp:received', (e) => {
+          setReceived(e.payload.text);
+        })
+      );
+      un.push(
+        await listen<{ message: string }>('tcp:error', (e) => {
+          setEstado('error');
+          setStatus('Error: ' + e.payload.message);
+        })
+      );
     })();
+
+    return () => {
+      disposed = true;
+      un.forEach((f) => f());
+    };
   }, []);
-
-  const load = async () => {
-    const c = await invoke<Config>('get_config');
-    setConfig(c);
-    setIpInput(c.ip);
-    setPortInput(String(c.port));
-  };
-
-  const save = async () => {
-    const next: Config = { ip: ipInput, port: Number(portInput) || 57892 };
-    await invoke('set_config', next);
-    setConfig(next);
-    setStatus('Configuración guardada');
-  };
 
   const connect = async () => {
-    await invoke('restart_server');
+    const ip = ipInput.trim() || '0.0.0.0';
+    const port = Number(portInput) || 57892;
+    setEstado('conectando');
     setStatus('Conectando…');
+    try {
+      await invoke('set_config', { ip, port });
+      await invoke('restart_server');
+    } catch (e) {
+      setEstado('error');
+      setStatus('Error: ' + String(e));
+    }
   };
 
-  useEffect(() => {
-    load();
-  }, []);
+  const estadoLabel = {
+    detenido: 'Detenido',
+    conectando: 'Conectando…',
+    escuchando: 'Escuchando',
+    error: 'Error',
+  }[estado];
 
   return (
-    <div style={{ fontFamily: 'system-ui, sans-serif', padding: 24, maxWidth: 560 }}>
-      <h1>tcpReceiverServer</h1>
-      <p>Servidor TCP que pega lo recibido en la aplicación con la ventana activa.</p>
+    <div className="app">
+      <header className="header">
+        <div className="brand">
+          <span className="logo" aria-hidden>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M5 12.5a7 7 0 0 1 14 0" />
+              <path d="M8.5 15a3.5 3.5 0 0 1 7 0" />
+              <circle cx="12" cy="18.5" r="1.4" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <div>
+            <h1>tcpReceiverServer</h1>
+            <p className="subtitle">Recibe datos por WiFi y los pega en el cursor activo</p>
+          </div>
+        </div>
+        <span className="version">v{version || '…'}</span>
+      </header>
 
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          IP de escucha
-          <input
-            value={ipInput}
-            onChange={(e) => setIpInput(e.target.value)}
-            style={{ padding: 6 }}
-          />
-          <small style={{ color: '#666' }}>0.0.0.0 = todas las interfaces</small>
-        </label>
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          Puerto
-          <input
-            value={portInput}
-            onChange={(e) => setPortInput(e.target.value)}
-            style={{ padding: 6, width: 90 }}
-          />
-        </label>
-        <div style={{ display: 'flex', gap: 6, alignSelf: 'end', marginTop: 26 }}>
-          <button onClick={save} style={{ padding: '7px 14px' }}>
-            Guardar
-          </button>
-          <button
-            onClick={connect}
-            style={{ padding: '7px 14px', background: '#0078d4', color: '#fff', border: 'none', borderRadius: 4, cursor: 'pointer' }}
-          >
-            Conectar
+      <section className="panel">
+        <div className="panel-title">Conexión</div>
+        <div className="fields">
+          <label className="field field-ip">
+            <span>IP de escucha</span>
+            <input value={ipInput} onChange={(e) => setIpInput(e.target.value)} spellCheck={false} />
+            <small>
+              {localIp ? `Tu IP local: ${localIp}` : '0.0.0.0 = todas las interfaces'}
+            </small>
+          </label>
+          <label className="field field-port">
+            <span>Puerto</span>
+            <input value={portInput} onChange={(e) => setPortInput(e.target.value)} inputMode="numeric" />
+            <small>Default 57892</small>
+          </label>
+          <button className="btn-connect" onClick={connect} disabled={estado === 'conectando'}>
+            {estado === 'escuchando' ? 'Reconectar' : 'Conectar'}
           </button>
         </div>
-      </div>
+      </section>
 
-      <div style={{ marginBottom: 12 }}>
-        <strong>Estado:</strong> {status}
-      </div>
-
-      <div style={{ marginBottom: 12, padding: 10, background: '#f5f5f5', borderRadius: 6 }}>
-        <strong>Último texto recibido:</strong>
-        <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: 6 }}>
-          {received || '(ninguno)'}
+      <section className={`status status-${estado}`}>
+        <span className="led" aria-hidden />
+        <div>
+          <div className="status-label">{estadoLabel}</div>
+          <div className="status-detail">{status}</div>
         </div>
-      </div>
+      </section>
 
-      <p style={{ color: '#666', fontSize: 12 }}>
+      <section className="panel">
+        <div className="panel-title">Último texto recibido</div>
+        <pre className="received">{received || '—'}</pre>
+      </section>
+
+      <footer className="footer">
         Al cerrar la ventana la app queda en la bandeja del sistema y sigue escuchando.
-      </p>
+      </footer>
     </div>
   );
 }

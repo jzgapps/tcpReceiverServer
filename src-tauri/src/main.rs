@@ -1,3 +1,6 @@
+// En release no se abre ventana de consola (la app es de bandeja/ventana).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::net::{TcpListener, UdpSocket, SocketAddr};
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -13,16 +16,23 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_PORT: u16 = 57892;
 
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Config {
     ip: String,
     port: u16,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { ip: "0.0.0.0".into(), port: DEFAULT_PORT }
+    }
 }
 
 struct AppState {
     config: Arc<Mutex<Config>>,
     running: Arc<AtomicBool>,
     listener_handle: Mutex<Option<thread::JoinHandle<()>>>,
+    bound: Arc<Mutex<Option<String>>>,
 }
 
 fn config_path() -> String {
@@ -88,7 +98,7 @@ fn set_clipboard_and_paste(text: &str) {
         .output();
 }
 
-fn tcp_listener(app: AppHandle, config: Arc<Mutex<Config>>, running: Arc<AtomicBool>) {
+fn tcp_listener(app: AppHandle, config: Arc<Mutex<Config>>, running: Arc<AtomicBool>, bound: Arc<Mutex<Option<String>>>) {
     let cfg = (*config.lock().unwrap()).clone();
     let addr: SocketAddr = format!("{}:{}", cfg.ip, cfg.port)
         .parse()
@@ -97,6 +107,7 @@ fn tcp_listener(app: AppHandle, config: Arc<Mutex<Config>>, running: Arc<AtomicB
     match TcpListener::bind(&addr) {
         Ok(listener) => {
             let _ = listener.set_nonblocking(true);
+            *bound.lock().unwrap() = Some(format!("{}:{}", cfg.ip, cfg.port));
             let _ = app.emit("tcp:listening", serde_json::json!({ "port": cfg.port, "ip": cfg.ip }));
 
             while running.load(Ordering::Relaxed) {
@@ -131,6 +142,7 @@ fn tcp_listener(app: AppHandle, config: Arc<Mutex<Config>>, running: Arc<AtomicB
             }
         }
         Err(e) => {
+            *bound.lock().unwrap() = None;
             let _ = app.emit("tcp:error", serde_json::json!({ "message": e.to_string() }));
         }
     }
@@ -141,10 +153,12 @@ fn do_restart(app: AppHandle, state: &tauri::State<'_, AppState>) {
     if let Some(handle) = state.listener_handle.lock().unwrap().take() {
         let _ = handle.join();
     }
+    *state.bound.lock().unwrap() = None;
     state.running.store(true, Ordering::Relaxed);
     let config_inner = state.config.clone();
     let running_inner = state.running.clone();
-    let handle = thread::spawn(move || tcp_listener(app, config_inner, running_inner));
+    let bound_inner = state.bound.clone();
+    let handle = thread::spawn(move || tcp_listener(app, config_inner, running_inner, bound_inner));
     *state.listener_handle.lock().unwrap() = Some(handle);
 }
 
@@ -154,9 +168,11 @@ fn get_config(state: tauri::State<'_, AppState>) -> Config {
 }
 
 #[tauri::command]
-fn set_config(new_cfg: Config, state: tauri::State<'_, AppState>) {
+fn set_config(ip: String, port: u16, state: tauri::State<'_, AppState>) {
+    let new_cfg = Config { ip, port: if port == 0 { DEFAULT_PORT } else { port } };
     *state.config.lock().unwrap() = new_cfg.clone();
     save_config(&new_cfg);
+    add_firewall_rule(new_cfg.port);
 }
 
 #[tauri::command]
@@ -165,8 +181,18 @@ fn get_local_ip() -> String {
 }
 
 #[tauri::command]
-fn restart_server_cmd(app: AppHandle, state: tauri::State<'_, AppState>) {
+fn restart_server(app: AppHandle, state: tauri::State<'_, AppState>) {
     do_restart(app, &state);
+}
+
+#[tauri::command]
+fn get_version() -> String {
+    env!("CARGO_PKG_VERSION").into()
+}
+
+#[tauri::command]
+fn get_status(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.bound.lock().unwrap().clone()
 }
 
 fn tray_icon() -> Image<'static> {
@@ -181,6 +207,7 @@ fn main() {
             config: Arc::new(Mutex::new(load_config())),
             running: Arc::new(AtomicBool::new(true)),
             listener_handle: Mutex::new(None),
+            bound: Arc::new(Mutex::new(None)),
         })
         .setup(|app| {
             let cfg = load_config();
@@ -199,21 +226,23 @@ fn main() {
             let state = app.state::<AppState>();
             let config_inner = state.config.clone();
             let running_inner = state.running.clone();
+            let bound_inner = state.bound.clone();
             let app_for_thread = app_handle.clone();
-            let handle = thread::spawn(move || tcp_listener(app_for_thread, config_inner, running_inner));
+            let handle = thread::spawn(move || tcp_listener(app_for_thread, config_inner, running_inner, bound_inner));
             *state.listener_handle.lock().unwrap() = Some(handle);
 
             // ---- Menú de aplicación (Archivo) ----
-            let restart_item = MenuItem::new(&app_handle, "restart", true, None::<&str>)?;
-            let tray_item = MenuItem::new(&app_handle, "tray", true, None::<&str>)?;
-            let quit_item = MenuItem::new(&app_handle, "quit", true, None::<&str>)?;
+            let restart_item = MenuItem::with_id(&app_handle, "restart", "Reiniciar servidor", true, None::<&str>)?;
+            let tray_item = MenuItem::with_id(&app_handle, "tray", "Minimizar a bandeja", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(&app_handle, "quit", "Salir", true, None::<&str>)?;
 
-            let main_menu = MenuBuilder::new(&app_handle)
+            let archivo_menu = tauri::menu::SubmenuBuilder::new(&app_handle, "Archivo")
                 .item(&restart_item)
                 .item(&tray_item)
                 .separator()
                 .item(&quit_item)
                 .build()?;
+            let main_menu = MenuBuilder::new(&app_handle).item(&archivo_menu).build()?;
             app_handle.set_menu(main_menu)?;
 
             // ---- Eventos del menú de aplicación ----
@@ -233,8 +262,8 @@ fn main() {
             });
 
             // ---- Bandeja del sistema ----
-            let show_item = MenuItem::new(&app_handle, "show", true, None::<&str>)?;
-            let tray_quit_item = MenuItem::new(&app_handle, "tray_quit", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(&app_handle, "show", "Mostrar ventana", true, None::<&str>)?;
+            let tray_quit_item = MenuItem::with_id(&app_handle, "tray_quit", "Salir", true, None::<&str>)?;
 
             let tray_menu = MenuBuilder::new(&app_handle)
                 .item(&show_item)
@@ -280,7 +309,7 @@ fn main() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, get_local_ip, restart_server_cmd])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, get_local_ip, restart_server, get_version, get_status])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
