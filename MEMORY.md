@@ -60,6 +60,16 @@ App de escritorio (Tauri 2 + Rust) que sirve como servidor TCP para recibir dato
 - El usuario cambió el puerto a 57892 (config.json) — probablemente con el botón Conectar, otra confirmación de que funciona.
 - Firewall verificado tras reinicios: 1 sola regla `tcpReceiverServer` (protocolo Any, puertos Any, programa = exe), 0 reglas viejas.
 
+## v0.1.3 ronda 4 (2026-12-07): mensajes UTF-8 sin `\n`
+- Usuario: "la conexión ya se mantiene, pero un mensaje UTF-8 no llega; ¿influye que el cliente tenga IP 192.168.1.12 y el server 0.0.0.0?" → **No influye** (0.0.0.0 = todas las interfaces).
+- Diagnóstico reproducido: TCP plano con UTF-8 **con `\n` llegaba ✓**, **sin `\n` no llegaba nunca** — el handler esperaba salto de línea o cierre, y el cliente ahora mantiene la conexión abierta (los datos se quedaban en el búfer). WebSocket+UTF-8 llegaba ✓ → el cliente del usuario es TCP plano sin `\n`.
+- Fix en el handler TCP plano:
+  - Acumula **bytes** (no String por chunk) → UTF-8 multibyte partido entre lecturas ya no se rompe; decodifica al pegar (`paste_bytes()`).
+  - Fin de mensaje por: `\n` · **300 ms de silencio** (`set_read_timeout`) · cierre de conexión · error.
+  - Sigue leyendo tras pegar → **varios mensajes en la misma conexión** ✓.
+  - Timeouts: 15 s en la fase de detección de cabeceras; sin timeout en sesión WS; ~60 s sin datos cierra la conexión TCP.
+- Pruebas (puerto 57892): T1 UTF-8 sin newline ✓ · T2 con newline ✓ · T3 2º mensaje en misma conexión ✓ · WS UTF-8 ✓ · WS mensaje 249 chars (longitud extendida 126) ✓
+
 ## GitHub
 - Repo: https://github.com/jzgapps/tcpReceiverServer (última release pública: v0.1.2)
 - Licencia: MIT (LICENSE en repo)

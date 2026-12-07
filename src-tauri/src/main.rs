@@ -217,6 +217,8 @@ fn header_value(head: &str, name: &str) -> Option<String> {
 /// Atiende una conexión WebSocket: responde 101, decodifica frames y pega
 /// cada mensaje de texto/binario recibido.
 fn ws_session(stream: &mut TcpStream, key: &str, mut rd: Vec<u8>, app: AppHandle) {
+    // Una sesión WebSocket puede estar mucho tiempo sin mensajes: sin timeout.
+    let _ = stream.set_read_timeout(None);
     let resp = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
         ws_accept_key(key)
@@ -304,6 +306,18 @@ fn ws_session(stream: &mut TcpStream, key: &str, mut rd: Vec<u8>, app: AppHandle
     }
 }
 
+/// Decodifica bytes UTF-8 (aunque un carácter multibyte venga partido entre
+/// dos lecturas), los pega en el cursor activo y los emite a la UI.
+fn paste_bytes(app: &AppHandle, bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes)
+        .trim_end_matches(&['\n', '\r'][..])
+        .to_string();
+    if !text.is_empty() {
+        set_clipboard_and_paste(&text);
+        let _ = app.emit("tcp:received", serde_json::json!({ "text": text }));
+    }
+}
+
 fn set_clipboard_and_paste(text: &str) {
     let escaped = text.replace("'", "''");
     let _ = Command::new("powershell")
@@ -339,6 +353,9 @@ fn tcp_listener(app: AppHandle, config: Arc<Mutex<Config>>, running: Arc<AtomicB
                         // listener: sin esto, el primer read falla con WouldBlock
                         // antes de llegaran los datos de la red y se descarta todo.
                         let _ = stream.set_nonblocking(false);
+                        // Las cabeceras llegan en el primeros ms; si no llega nada
+                        // en 15 s se trata como TCP plano (o se descarta).
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
                         let app_clone = app.clone();
                         thread::spawn(move || {
                             let mut chunk = [0u8; 4096];
@@ -372,22 +389,53 @@ fn tcp_listener(app: AppHandle, config: Arc<Mutex<Config>>, running: Arc<AtomicB
                                 return;
                             }
 
-                            // TCP plano: sigue leyendo hasta '\n' o cierre de conexión.
-                            let mut received = String::from_utf8_lossy(&acc).into_owned();
+                            // TCP plano: acumula BYTES (para no romper UTF-8 multibyte
+                            // partido entre lecturas) y pega cada mensaje al llegar un
+                            // '\n', tras 300 ms de silencio (clientes que no envían '\n')
+                            // o al cerrar la conexión. Sigue leyendo: la conexión se mantiene.
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                            let mut pending: Vec<u8> = acc;
+                            let mut silence: u32 = 0;
                             loop {
-                                if received.contains('\n') {
-                                    break;
+                                if let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+                                    let msg: Vec<u8> = pending.drain(..=pos).collect();
+                                    paste_bytes(&app_clone, &msg);
+                                    silence = 0;
+                                    continue;
+                                }
+                                if silence > 0 && !pending.is_empty() {
+                                    let msg = std::mem::take(&mut pending);
+                                    paste_bytes(&app_clone, &msg);
+                                    silence = 0;
+                                    continue;
                                 }
                                 match stream.read(&mut chunk) {
-                                    Ok(0) => break,
-                                    Ok(n) => received.push_str(&String::from_utf8_lossy(&chunk[..n])),
-                                    Err(_) => break,
+                                    Ok(0) => {
+                                        if !pending.is_empty() {
+                                            paste_bytes(&app_clone, &pending);
+                                        }
+                                        return;
+                                    }
+                                    Ok(n) => {
+                                        pending.extend_from_slice(&chunk[..n]);
+                                        silence = 0;
+                                    }
+                                    Err(e)
+                                        if e.kind() == std::io::ErrorKind::TimedOut
+                                            || e.kind() == std::io::ErrorKind::WouldBlock =>
+                                    {
+                                        silence += 1;
+                                        if silence > 200 {
+                                            return; // ~60 s sin datos: se cierra
+                                        }
+                                    }
+                                    Err(_) => {
+                                        if !pending.is_empty() {
+                                            paste_bytes(&app_clone, &pending);
+                                        }
+                                        return;
+                                    }
                                 }
-                            }
-                            let text = received.trim_end_matches(&['\n', '\r'][..]).to_string();
-                            if !text.is_empty() {
-                                set_clipboard_and_paste(&text);
-                                let _ = app_clone.emit("tcp:received", serde_json::json!({ "text": text }));
                             }
                         });
                     }
