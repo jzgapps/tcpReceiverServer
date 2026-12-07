@@ -1,0 +1,22 @@
+# Node
+node_modules/
+npm-install.log
+build-frontend.log
+.vite/
+
+# Rust
+target/
+Cargo.lock
+cargo-build.log
+tauri-build.log
+
+# Tauri
+src-tauri/gen/
+src-tauri/target/
+
+# Config generada por la app
+config.json
+
+# OS
+.DS_Store
+Thumbs.db
