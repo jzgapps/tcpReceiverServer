@@ -35,6 +35,20 @@ App de escritorio (Tauri 2 + Rust) que sirve como servidor TCP para recibir dato
 - Botón Conectar/Reconectar: funcionó (config.json pasó de 57892 a 57891 y el listener rebindeó) — probado por el usuario
 - TCP: acepta conexiones en la IP/puerto configurados
 
+## v0.1.3 ronda 2 (2026-12-07, después de prueba del usuario: "no puede enviar datos")
+**Firewall (pedido explícito del usuario):**
+- Eliminadas 10 reglas viejas generadas por `add_firewall_rule(puerto)` (4× `tcpReceiverServer_0`, 4× `_57892`, 1× `_57891` y duplicados): se creaba una regla por puerto en cada arranque/guardado → siempre duplicadas.
+- Creada UNA sola regla `tcpReceiverServer`: Programa = `C:\Program Files\tcpReceiverServer\tcp_receiver_server.exe`, Protocolo = Any, Puertos = Any (todos), Perfiles = Any, Entrada/Permitir/Habilitada.
+- En código: `add_firewall_rule` eliminada → `ensure_firewall_rule()` (verifica que exista la regla con nuestra ruta y sin viejas `tcpReceiverServer_*`; si falta, la crea con elevación UAC una vez vía .ps1 en Temp). Ya no se crean reglas al guardar config.
+
+**Causa raíz de "no llegaban los datos":**
+- La app escuchaba SOLO en `192.168.1.12:57891` → conexiones a `127.0.0.1`/`localhost:57891` las capturaba **"Barcode to PC server"** (app de terceros instalada que usa el puerto 57891 en `::` IPv6). Verificado: la conexión la aceptaba el PID de Barcode.
+- Ahora `config.json` tiene `ip: 0.0.0.0` → bind en `0.0.0.0:57891`. Pruebas secuenciales: TCP plano desde LAN (192.168.1.12) ✓ y desde localhost (127.0.0.1) ✓ llegan a la app.
+- Ojo: Barcode to PC sigue escuchando en `::` (IPv6) el57891 — si un cliente usa `localhost` resolviendo a `::1`, iría a Barcode.
+
+**Hallazgo pendiente de confirmación:**
+- Llegó un **handshake WebSocket** (`GET / HTTP/1.1 … Upgrade: websocket`, Sec-WebSocket-Key) desde 192.168.1.6 y se pegó como texto → si el cliente del usuario habla WebSocket, conecta pero la app no responde `101 Switching Protocols` y no decodifica frames. Preguntado al usuario: ¿TCP plano o WebSocket?
+
 ## GitHub
 - Repo: https://github.com/jzgapps/tcpReceiverServer (última release pública: v0.1.2)
 - Licencia: MIT (LICENSE en repo)

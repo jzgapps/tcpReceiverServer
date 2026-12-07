@@ -15,6 +15,8 @@ use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_PORT: u16 = 57892;
+/// Nombre único de la regla de firewall (una sola, por programa).
+const RULE_NAME: &str = "tcpReceiverServer";
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Config {
@@ -70,16 +72,62 @@ fn local_ip() -> String {
     }
 }
 
-fn add_firewall_rule(port: u16) {
-    let name = format!("tcpReceiverServer_{}", port);
-    let _ = Command::new("netsh")
-        .args(&[
-            "advfirewall", "firewall", "add", "rule",
-            &format!("name={}", name),
-            "dir=in", "action=allow", "protocol=TCP",
-            &format!("localport={}", port),
-        ])
-        .output();
+fn exe_path() -> String {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// true si ya existe exactamente una regla `tcpReceiverServer` apuntando a
+/// nuestro exe y no queda ninguna regla vieja por puerto.
+fn firewall_rule_ok() -> bool {
+    let exe = exe_path();
+    let script = format!(
+        "$r = Get-NetFirewallRule -DisplayName '{RULE_NAME}' -ErrorAction SilentlyContinue; \
+         $old = Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayName -like '{RULE_NAME}_*' }}; \
+         if (-not $r -or $old) {{ exit 1 }}; \
+         $p = @($r | Get-NetFirewallApplicationFilter).Program; \
+         if ($p -notcontains '{exe}') {{ exit 1 }}; exit 0"
+    );
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Crea (o repara) la única regla de firewall: entrada permitida, cualquier
+/// protocolo y todos los puertos, limitada a la ruta de nuestro ejecutable.
+/// Sin privilegios pide elevación (UAC) una sola vez.
+fn ensure_firewall_rule() {
+    if firewall_rule_ok() {
+        return;
+    }
+    let exe = exe_path();
+    let script = format!(
+        "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayName -like '{RULE_NAME}*' }} | Remove-NetFirewallRule; \
+         New-NetFirewallRule -Name '{RULE_NAME}' -DisplayName '{RULE_NAME}' -Direction Inbound -Action Allow -Enabled True -Profile Any -Program '{exe}' -Protocol Any | Out-Null"
+    );
+    let direct = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if direct {
+        return;
+    }
+    let tmp = std::env::temp_dir().join("tcpReceiverServer_firewall.ps1");
+    if std::fs::write(&tmp, &script).is_err() {
+        return;
+    }
+    let _ = Command::new("powershell").args([
+        "-NoProfile",
+        "-Command",
+        &format!(
+            "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{}\"'",
+            tmp.display()
+        ),
+    ]);
 }
 
 fn set_clipboard_and_paste(text: &str) {
@@ -172,7 +220,6 @@ fn set_config(ip: String, port: u16, state: tauri::State<'_, AppState>) {
     let new_cfg = Config { ip, port: if port == 0 { DEFAULT_PORT } else { port } };
     *state.config.lock().unwrap() = new_cfg.clone();
     save_config(&new_cfg);
-    add_firewall_rule(new_cfg.port);
 }
 
 #[tauri::command]
@@ -210,8 +257,7 @@ fn main() {
             bound: Arc::new(Mutex::new(None)),
         })
         .setup(|app| {
-            let cfg = load_config();
-            add_firewall_rule(cfg.port);
+            ensure_firewall_rule();
 
             // ---- Crear ventana principal programáticamente ----
             let app_handle = app.handle().clone();
