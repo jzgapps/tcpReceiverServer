@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 use std::process::Command;
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use serde::{Deserialize, Serialize};
@@ -179,7 +179,16 @@ fn main() {
             let cfg = load_config();
             add_firewall_rule(cfg.port);
 
+            // ---- Crear ventana principal programáticamente ----
             let app_handle = app.handle().clone();
+            let window = WebviewWindowBuilder::new(&app_handle, "main", WebviewUrl::default())
+                .title("tcpReceiverServer")
+                .inner_size(560.0, 480.0)
+                .resizable(true)
+                .build()?;
+            let _ = window.show();
+            let _ = window.set_focus();
+
             let state = app.state::<AppState>();
             let config_inner = state.config.clone();
             let running_inner = state.running.clone();
