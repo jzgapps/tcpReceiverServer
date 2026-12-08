@@ -84,6 +84,12 @@ App de escritorio (Tauri 2 + Rust) que sirve como servidor TCP para recibir dato
 - Verificación final: mensaje UTF-8 sin `\n` → aparece en historial con hora ✓ · X (WM_SYSCOMMAND SC_CLOSE) → proceso vivo, ventana oculta, sigue escuchando 0.0.0.0:57892 ✓ · restaurar ✓ · 1 regla firewall ✓ · `cargo test` 2/2 ✓ · exe instalado = build ✓.
 - Ojo: pruebas con `PostMessage(WM_CLOSE)`/`SC_CLOSE` a un HWND obtenido en otro momento dieron falsos negativos (WebView2 crea ventanas top-level auxiliares; `Process.MainWindowHandle` puede devolver otra). Fiable: enumerar por título "tcpReceiverServer" con EnumWindows en el momento del test.
 
+## v0.1.3 PUBLICADA (2026-12-07)
+- Usuario confirmó "está funcionando correctamente" → autorizado el push.
+- Código subido a `origin/master`: `3891cc5..50c1494` (6 commits: e410a66, ffc4163, 9d32b5a, bf48be7, 4aa2d96, 50c1494).
+- **Release `v0.1.3`** publicada (no draft) con asset `tcpReceiverServer_0.1.3_x64_en-US.msi` (3 158 016 bytes, build final sin diagnóstico): https://github.com/jzgapps/tcpReceiverServer/releases/tag/v0.1.3
+- Notas de release en español (recepción, firewall, interfaz, sistema). `gh` autenticado como JZGSena.
+
 ## GitHub
 - Repo: https://github.com/jzgapps/tcpReceiverServer (última release pública: v0.1.2)
 - Licencia: MIT (LICENSE en repo)
