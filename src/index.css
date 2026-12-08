@@ -270,6 +270,45 @@ h1 {
   user-select: text;
 }
 
+/* ---------- historial ---------- */
+
+.historial {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.historial li {
+  display: flex;
+  gap: 10px;
+  padding: 7px 12px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--border);
+  user-select: text;
+}
+
+.historial li:last-child {
+  border-bottom: none;
+}
+
+.historial .hora {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.historial .texto {
+  color: #b9e5c4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* ---------- pie ---------- */
 
 .footer {

@@ -610,10 +610,13 @@ fn main() {
                 .build(app)?;
 
             // ---- Cierre de la ventana: ocultar a bandeja, no salir ----
+            // prevent_close() es obligatorio en Tauri 2: sin él la ventana se
+            // destruye igual aunque se oculte, y al ser la última la app sale.
             let window = app.get_webview_window("main").unwrap();
             let window_clone = window.clone();
             window.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { .. } = event {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
                     let _ = window_clone.hide();
                 }
             });

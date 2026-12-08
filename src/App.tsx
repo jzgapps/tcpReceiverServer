@@ -12,7 +12,7 @@ export default function App() {
   const [portInput, setPortInput] = useState('57892');
   const [estado, setEstado] = useState<Estado>('detenido');
   const [status, setStatus] = useState<string>('Detenido');
-  const [received, setReceived] = useState<string>('');
+  const [historial, setHistorial] = useState<Array<{ hora: string; texto: string }>>([]);
 
   useEffect(() => {
     let disposed = false;
@@ -44,7 +44,8 @@ export default function App() {
       );
       un.push(
         await listen<{ text: string }>('tcp:received', (e) => {
-          setReceived(e.payload.text);
+          const hora = new Date().toLocaleTimeString('es-CO', { hour12: false });
+          setHistorial((h) => [{ hora, texto: e.payload.text }, ...h].slice(0, 50));
         })
       );
       un.push(
@@ -131,8 +132,19 @@ export default function App() {
       </section>
 
       <section className="panel">
-        <div className="panel-title">Último texto recibido</div>
-        <pre className="received">{received || '—'}</pre>
+        <div className="panel-title">Historial de lecturas</div>
+        {historial.length === 0 ? (
+          <div className="received">—</div>
+        ) : (
+          <ul className="historial">
+            {historial.map((e, i) => (
+              <li key={`${e.hora}-${i}`}>
+                <span className="hora">{e.hora}</span>
+                <span className="texto">{e.texto}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <footer className="footer">

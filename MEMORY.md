@@ -76,6 +76,14 @@ App de escritorio (Tauri 2 + Rust) que sirve como servidor TCP para recibir dato
 - **Bug corregido de paso:** el comando de elevación UAC (`Start-Process -Verb RunAs`) no se ejecutaba nunca porque faltaba `.status()` (la expresión se creaba y se descartaba) → añadido `.status()` + `creation_flags`.
 - Verificación: pegado OK y **cero ventanas de consola visibles** durante la prueba (monitoreo de MainWindowHandle de powershell/conhost/pwsh durante 8 s).
 
+## v0.1.3 ronda 6 (2026-12-07): X → bandeja + historial de lecturas
+- Usuario: "al pulsar Cerrar de la barra de títulos el programa se cierra (debe ir a bandeja)" y "no aparecen los mensajes en el historial de lecturas".
+- **Bug X → cierre total:** el handler `CloseRequested` solo hacía `hide()` → en Tauri 2 eso NO basta: sin `api.prevent_close()` la ventana se destruye igual y al ser la última la app sale. Fix: `CloseRequested { api, .. } => { api.prevent_close(); window.hide(); }` (verificado en fuente tauri-2.13.0 `app.rs`/`tauri-runtime-wry` `on_close_requested`: si `rx.try_recv()` no da `true`, destruye la ventana).
+- **Bug historial vacío:** `src-tauri/capabilities/` **no existía** → `gen/schemas/capabilities.json` = `{}` → cero permisos ACL → el JS no podía ejecutar `listen()` (`core:event:allow-listen` denegado) → NINGÚN evento (`tcp:received`, `tcp:listening`, `tcp:error`) llegaba a la UI (el estado "Escuchando" se veía porque venía de `get_status`, un invoke de la app que no requiere permisos). Fix: nuevo `src-tauri/capabilities/default.json` con `windows:["main"]` y `permissions:["core:default"]` (incluye `core:event:default`).
+- **UI:** panel "Último texto recibido" → **"Historial de lecturas"**: lista `{hora, texto}`, más reciente arriba, tope 50, estilos `.historial` en index.css.
+- Verificación final: mensaje UTF-8 sin `\n` → aparece en historial con hora ✓ · X (WM_SYSCOMMAND SC_CLOSE) → proceso vivo, ventana oculta, sigue escuchando 0.0.0.0:57892 ✓ · restaurar ✓ · 1 regla firewall ✓ · `cargo test` 2/2 ✓ · exe instalado = build ✓.
+- Ojo: pruebas con `PostMessage(WM_CLOSE)`/`SC_CLOSE` a un HWND obtenido en otro momento dieron falsos negativos (WebView2 crea ventanas top-level auxiliares; `Process.MainWindowHandle` puede devolver otra). Fiable: enumerar por título "tcpReceiverServer" con EnumWindows en el momento del test.
+
 ## GitHub
 - Repo: https://github.com/jzgapps/tcpReceiverServer (última release pública: v0.1.2)
 - Licencia: MIT (LICENSE en repo)
