@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/schema.json",
   "productName": "tcpReceiverServer",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "com.jzgapps.tcpreceiverserver",
   "build": {
     "beforeBuildCommand": "npm run build",
@@ -17,3 +17,4 @@
     "icon": ["icons/icon.ico"]
   }
 }
+

@@ -282,7 +282,7 @@ fn ws_session(stream: &mut TcpStream, key: &str, mut rd: Vec<u8>, app: AppHandle
                         let text = String::from_utf8_lossy(&msg).into_owned();
                         msg.clear();
                         if !text.is_empty() {
-                            set_clipboard_and_paste(&text);
+                            set_clipboard_and_paste(&text, false);
                             let _ = app.emit("tcp:received", serde_json::json!({ "text": text }));
                         }
                     }
@@ -312,19 +312,27 @@ fn ws_session(stream: &mut TcpStream, key: &str, mut rd: Vec<u8>, app: AppHandle
     }
 }
 
+/// Separa el texto de su terminador de línea. Devuelve (texto sin `\n`/`\r`
+/// finales, true si el emisor mandó terminador). El terminador delimita el
+/// mensaje; si existía, después de pegar se simula Enter.
+fn split_eol(bytes: &[u8]) -> (String, bool) {
+    let raw = String::from_utf8_lossy(bytes);
+    let text = raw.trim_end_matches(&['\n', '\r'][..]).to_string();
+    let had_eol = raw.len() != text.len();
+    (text, had_eol)
+}
+
 /// Decodifica bytes UTF-8 (aunque un carácter multibyte venga partido entre
 /// dos lecturas), los pega en el cursor activo y los emite a la UI.
 fn paste_bytes(app: &AppHandle, bytes: &[u8]) {
-    let text = String::from_utf8_lossy(bytes)
-        .trim_end_matches(&['\n', '\r'][..])
-        .to_string();
+    let (text, press_enter) = split_eol(bytes);
     if !text.is_empty() {
-        set_clipboard_and_paste(&text);
+        set_clipboard_and_paste(&text, press_enter);
         let _ = app.emit("tcp:received", serde_json::json!({ "text": text }));
     }
 }
 
-fn set_clipboard_and_paste(text: &str) {
+fn set_clipboard_and_paste(text: &str, press_enter: bool) {
     let escaped = text.replace("'", "''");
     let _ = Command::new("powershell")
         .args(&[
@@ -333,11 +341,13 @@ fn set_clipboard_and_paste(text: &str) {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
+    let script = if press_enter {
+        "$sh = New-Object -ComObject WScript.Shell; $sh.SendKeys('^v'); Start-Sleep -Milliseconds 120; $sh.SendKeys('{ENTER}')"
+    } else {
+        "$sh = New-Object -ComObject WScript.Shell; $sh.SendKeys('^v')"
+    };
     let _ = Command::new("powershell")
-        .args(&[
-            "-NoProfile", "-Command",
-            "$sh = New-Object -ComObject WScript.Shell; $sh.SendKeys('^v')",
-        ])
+        .args(&["-NoProfile", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 }
